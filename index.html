@@ -430,49 +430,8 @@ function syncHTML(){
   function row(l,k,v,t){return '<label>'+l+'<input class="field w" data-cfg="'+k+'" type="'+(t||'text')+'" value="'+esc(v)+'" autocomplete="off" autocapitalize="off" spellcheck="false"></label>';}
   return '<h2>Sincronizzazione GitHub</h2><div class="card set">'+row('Utente GitHub','owner',g.owner)+row('Repository','repo',g.repo)+
     row('Branch','branch',g.branch||'main')+row('Cartella','dir',g.dir==null?'data':g.dir)+row('Token','token',g.token,'password')+row('Chiave di cifratura','key',CFG.key,'password')+'</div>'+
-    '<div class="note">I dati vengono cifrati prima dell’invio a GitHub. Per usare Pocket su un altro telefono, configura qui GitHub una sola volta e poi crea un link di accesso: sull’altro telefono basterà aprire il link e inserire la password che scegli qui. La configurazione verrà salvata su quel dispositivo.</div>'+
-    '<div class="err" id="gerr"></div><button class="btn" data-a="savecfg">Salva e sincronizza</button>'+
-    '<h2>Accesso su un altro telefono</h2><div class="card set"><label>Password da condividere<input class="field w" id="sharepass" type="password" autocomplete="new-password" placeholder="Scegli una password (almeno 8 caratteri)"></label><button class="btn ghost" data-a="sharecfg">Crea link di accesso</button><textarea class="field" id="sharelink" readonly placeholder="Il link di accesso comparirà qui" aria-label="Link di accesso condiviso"></textarea><div class="note">Invia il link a chi deve usare Pocket e comunica la password separatamente. Chi possiede entrambi può configurare Pocket e accedere ai profili condivisi. Il link contiene la configurazione GitHub cifrata con questa password.</div></div>';
-}
-function shareDerive(password,salt,it){
-  return crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey']).then(function(k){
-    return crypto.subtle.deriveKey({name:'PBKDF2',salt:salt,iterations:it,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
-  });
-}
-function shareConfig(){
-  var pass=$('#sharepass'),out=$('#sharelink'),msg=$('#gerr');
-  if(!ready()){msg.textContent='Prima salva una configurazione GitHub completa.';return;}
-  if(!pass||pass.value.length<8){msg.textContent='Scegli una password di almeno 8 caratteri.';return;}
-  var salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),it=310000;
-  var payload={gh:CFG.gh,key:CFG.key};
-  shareDerive(pass.value,salt,it).then(function(k){
-    return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},k,enc.encode(JSON.stringify(payload)));
-  }).then(function(ct){
-    var packet=JSON.stringify({v:1,it:it,salt:b64(salt),iv:b64(iv),ct:b64(ct)});
-    var token=b64(enc.encode(packet)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-    var url=location.href.split('#')[0]+'#pocket-share='+token;
-    out.value=url;msg.style.color='var(--pos)';msg.textContent='Link creato. Copialo e invialo; comunica la password separatamente.';
-    if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(url).catch(function(){});
-  }).catch(function(){msg.style.color='var(--neg)';msg.textContent='Non sono riuscito a creare il link. Riprova.';});
-}
-function processShareLink(){
-  var hash=location.hash||'',prefix='#pocket-share=';
-  if(hash.indexOf(prefix)!==0)return Promise.resolve();
-  var token=hash.slice(prefix.length),raw=token.replace(/-/g,'+').replace(/_/g,'/');
-  while(raw.length%4)raw+='=';
-  try{
-    var packet=JSON.parse(dec.decode(unb64(raw))),pass=prompt('Inserisci la password di accesso a Pocket');
-    if(pass===null)return Promise.resolve();
-    return shareDerive(pass,unb64(packet.salt),packet.it).then(function(k){
-      return crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(packet.iv)},k,unb64(packet.ct));
-    }).then(function(buf){
-      var cfg=JSON.parse(dec.decode(buf));
-      if(!cfg.gh||!cfg.gh.token||!cfg.gh.owner||!cfg.gh.repo||!cfg.key)throw new Error('Configurazione incompleta');
-      CFG={profile:null,gh:cfg.gh,key:cfg.key};P=null;storeCfg();
-      history.replaceState(null,'',location.pathname+location.search);
-      alert('Accesso configurato! Scegli il tuo profilo per iniziare.');
-    }).catch(function(){alert('Password errata o link non valido. Riapri il link e riprova.');});
-  }catch(e){alert('Link di accesso non valido.');return Promise.resolve();}
+    '<div class="note">I dati di ogni profilo vengono cifrati (AES-256) su questo dispositivo prima dell’invio: su GitHub finisce solo testo illeggibile. Usa la stessa chiave su tutti i dispositivi e conservala: senza non si possono recuperare i dati. Token e chiave restano solo su questo dispositivo.</div>'+
+    '<div class="err" id="gerr"></div><button class="btn" data-a="savecfg">Salva e sincronizza</button>';
 }
 function boot(){
   if(!P){render();return;}
@@ -705,7 +664,6 @@ document.addEventListener('click',function(e){
   else if(a==='mall'){viewMonth=viewMonth==='all'?today().slice(0,7):'all';render();}
   else if(a==='prof')switchProfile(v);
   else if(a==='sync'){syncUI();}
-  else if(a==='sharecfg'){shareConfig();}
   else if(a==='savecfg'){
     var g2={};
     document.querySelectorAll('[data-cfg]').forEach(function(i){var k=i.getAttribute('data-cfg');if(k==='key')CFG.key=i.value;else g2[k]=i.value.trim();});
@@ -782,7 +740,7 @@ function addCat(name){
   S.cats.push({n:name,c:COLORS[S.cats.length%COLORS.length]});persist();return name;
 }
 
-processShareLink().then(boot);
+boot();
 })();
 </script>
 </body>
