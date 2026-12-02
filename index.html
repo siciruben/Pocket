@@ -182,6 +182,7 @@ textarea.field{min-height:84px;resize:vertical;font-size:12px;font-family:ui-mon
 .wel .set label{padding:14px 0}
 .wel .nm{display:flex;align-items:center;gap:10px;font-weight:500}
 .load{display:grid;place-items:center;height:60vh;color:var(--muted)}
+.prof{margin-bottom:14px}.set .field.w{width:60%}.status{cursor:pointer}
 </style>
 </head>
 <body>
@@ -206,10 +207,10 @@ var DEFAULT_BY_TYPE={income:'Stipendio',expense:'Spesa',transfer:'Trasferimento'
 var LS='conti-in-tasca-v1';
 
 var S=defaultState();
-var tab='home', filterAcc='all', viewMonth=today().slice(0,7), draft=null, remote=null, saveTimer=null, cloudOk=false, confirmReset=false, confirmDel=false;
+var tab='home', filterAcc='all', viewMonth=today().slice(0,7), draft=null, saveTimer=null, confirmReset=false, confirmDel=false;
 
 function defaultState(){
-  return {v:5,initialized:false,initial:{buddy:0,revolut:0,postpay:0,cash:0,savings:0},tx:[],
+  return {v:5,initialized:false,initial:{buddy:0,revolut:0,postpay:0,cash:0,savings:0},tx:[],del:{},epoch:0,t:0,
     cats:DEFAULT_CATS.map(function(n,i){return {n:n,c:COLORS[i%COLORS.length]};})};
 }
 
@@ -268,38 +269,129 @@ function monthTotals(){
   return {inc:inc,out:out,cats:cats};
 }
 
+/* ---------- profili, cifratura e sincronizzazione GitHub ---------- */
+var PROFILES=[{id:'eleonora',name:'Eleonora'},{id:'ruben',name:'Ruben'}];
+var CFG=loadCfg(), P=CFG.profile;
+var st='off', errMsg='', rev=0, dirty=false, syncP=Promise.resolve();
+var enc=new TextEncoder(), dec=new TextDecoder();
+
+function loadCfg(){
+  try{var c=JSON.parse(localStorage.getItem('pocket-cfg-v1'));if(c&&typeof c==='object')return Object.assign({profile:null,gh:{},key:''},c);}catch(e){}
+  return {profile:null,gh:{},key:''};
+}
+function storeCfg(){try{localStorage.setItem('pocket-cfg-v1',JSON.stringify(CFG));}catch(e){}}
+function lsKey(){return LS+':'+P;}
+function setDirty(v){
+  dirty=v;
+  try{if(v)localStorage.setItem(lsKey()+':d','1');else localStorage.removeItem(lsKey()+':d');}catch(e){}
+}
+function saveLocal(){try{localStorage.setItem(lsKey(),JSON.stringify(S));}catch(e){}}
+function ready(){return !!(P&&CFG.gh&&CFG.gh.token&&CFG.gh.owner&&CFG.gh.repo&&CFG.key&&window.crypto&&crypto.subtle);}
+
+/* cifratura: PBKDF2 (SHA-256) -> AES-256-GCM, sale e iv nuovi a ogni salvataggio */
+function b64(buf){var u=new Uint8Array(buf),s='';for(var i=0;i<u.length;i+=0x8000)s+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(s);}
+function unb64(s){var b=atob(s),u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u;}
+function deriveKey(salt,it){
+  return crypto.subtle.importKey('raw',enc.encode(CFG.key),'PBKDF2',false,['deriveKey']).then(function(k){
+    return crypto.subtle.deriveKey({name:'PBKDF2',salt:salt,iterations:it,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  });
+}
+function encrypt(obj){
+  var salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),it=310000;
+  return deriveKey(salt,it).then(function(k){return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},k,enc.encode(JSON.stringify(obj)));})
+    .then(function(ct){return JSON.stringify({app:'pocket',v:1,kdf:'PBKDF2-SHA256',it:it,salt:b64(salt),iv:b64(iv),ct:b64(ct)});});
+}
+function decrypt(text){
+  var e=JSON.parse(text);
+  return deriveKey(unb64(e.salt),e.it).then(function(k){return crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(e.iv)},k,unb64(e.ct));})
+    .then(function(p){return JSON.parse(dec.decode(p));})
+    .catch(function(){throw new Error('Chiave errata o file illeggibile');});
+}
+
+/* GitHub */
+function ghUrl(){
+  var g=CFG.gh,d=(g.dir||'').replace(/^\/+|\/+$/g,'');
+  return 'https://api.github.com/repos/'+encodeURIComponent(g.owner)+'/'+encodeURIComponent(g.repo)+'/contents/'+(d?d+'/':'')+P+'.enc.json';
+}
+function gh(method,body){
+  var u=ghUrl()+(method==='GET'?'?ref='+encodeURIComponent(CFG.gh.branch||'main'):'');
+  var h={'Authorization':'Bearer '+CFG.gh.token,'Accept':'application/vnd.github+json'};
+  if(body)h['Content-Type']='application/json';
+  return fetch(u,{method:method,cache:'no-store',headers:h,body:body?JSON.stringify(body):undefined});
+}
+function httpErr(s){return s===401?'Token non valido':s===403?'Il token non ha i permessi sul repository':s===404?'Repository o branch non trovato':'Errore GitHub '+s;}
+function pull(){
+  return gh('GET').then(function(r){
+    if(r.status===404)return {data:null,sha:null};
+    if(!r.ok)throw new Error(httpErr(r.status));
+    return r.json().then(function(j){return decrypt(atob(j.content.replace(/\s/g,''))).then(function(d){return {data:d,sha:j.sha};});});
+  });
+}
+function push(sha){
+  return encrypt(S).then(function(txt){
+    var body={message:'Aggiorna '+P,content:btoa(txt),branch:CFG.gh.branch||'main'};
+    if(sha)body.sha=sha;
+    return gh('PUT',body);
+  }).then(function(r){
+    if(r.ok)return true;
+    if(r.status===409||r.status===422)return false;
+    throw new Error(httpErr(r.status));
+  });
+}
+
+/* unione di due versioni: movimenti per id (vince il più recente), eliminazioni tramite lapidi */
+function mergeRemote(b){
+  var before=JSON.stringify(S),a=S,m;
+  if((a.epoch||0)!==(b.epoch||0))m=(a.epoch||0)>(b.epoch||0)?a:b;
+  else{
+    m=Object.assign({},(a.t||0)>=(b.t||0)?a:b);
+    var del=Object.assign({},b.del,a.del),map={};
+    [b.tx,a.tx].forEach(function(l){(l||[]).forEach(function(t){var x=map[t.id];if(!x||(t.u||0)>=(x.u||0))map[t.id]=t;});});
+    m.del=del;
+    m.tx=Object.keys(map).sort().filter(function(k){return !(k in del);}).map(function(k){return map[k];});
+    m.t=Math.max(a.t||0,b.t||0);
+  }
+  S=Object.assign(defaultState(),m);migrate();
+  return JSON.stringify(S)!==before;
+}
+function run(){
+  if(!ready()){st='off';paintStatus();return false;}
+  var prof=P,tries=0,changed=false;
+  st='busy';paintStatus();
+  function go(){
+    return pull().then(function(r){
+      if(P!==prof)return;
+      var wasInit=S.initialized;
+      if(r.data&&mergeRemote(r.data)){changed=true;saveLocal();if(S.initialized&&!wasInit)tab='home';}
+      if((!r.data&&S.initialized)||dirty){
+        var my=rev;
+        return push(r.sha).then(function(ok){
+          if(ok){if(rev===my)setDirty(false);return;}
+          if(++tries<3)return go();
+          throw new Error('Conflitto di salvataggio, riprova');
+        });
+      }
+    });
+  }
+  return go().then(function(){st='ok';errMsg='';paintStatus();return changed;})
+    .catch(function(e){st='err';errMsg=(e&&e.message)||'Errore di sincronizzazione';paintStatus();return changed;});
+}
+function sync(){syncP=syncP.then(run);return syncP;}
+function syncUI(){return sync().then(function(c){if(c)render();});}
+
 /* ---------- salvataggio ---------- */
 function persist(){
-  try{localStorage.setItem(LS,JSON.stringify(S));}catch(e){}
-  clearTimeout(saveTimer);
-  saveTimer=setTimeout(function(){
-    if(!remote)return;
-    Promise.resolve().then(function(){return remote.set({json:JSON.stringify(S),t:Date.now()});})
-      .then(function(){cloudOk=true;paintStatus();})
-      .catch(function(){cloudOk=false;paintStatus();});
-  },350);
+  S.t=Date.now();saveLocal();rev++;setDirty(true);
+  clearTimeout(saveTimer);saveTimer=setTimeout(syncUI,1200);paintStatus();
 }
 function paintStatus(){
   var el=$('#status');if(!el)return;
-  el.innerHTML='<span class="dot'+(cloudOk?' ok':'')+'"></span>'+(cloudOk?'Salvato':remote?'Salvataggio…':'Solo su questo dispositivo');
-}
-function connect(){
-  if(typeof claude==='undefined'||!claude.use)return Promise.resolve(null);
-  return Promise.all([claude.use('db'),claude.use('user')]).then(function(r){
-    var db=r[0],user=r[1];
-    if(!db||!user)return null;
-    return Promise.resolve(user.id()).then(function(id){
-      var doc=db.collection('data/users/'+id).doc('ledger');
-      return Promise.resolve(doc.get()).then(function(snap){
-        var d=null;
-        if(snap){d=(typeof snap.data==='function')?snap.data():snap;}
-        return {doc:doc,d:d};
-      });
-    });
-  }).catch(function(){return null;});
+  var t=!ready()?'Solo su questo dispositivo':st==='busy'?'Sincronizzo…':st==='err'?errMsg:dirty?'Da salvare':'Sincronizzato';
+  el.innerHTML='<span class="dot'+(ready()&&st==='ok'&&!dirty?' ok':'')+'"></span>'+esc(t);
 }
 function migrate(){
   if(!S.initial)S.initial={};
+  if(!S.del)S.del={};
   ACCS.forEach(function(a){if(typeof S.initial[a.id]!=='number')S.initial[a.id]=0;});
   if(!S.v||S.v<5){
     ['Decima','Spese fisse'].forEach(function(n){
@@ -310,24 +402,85 @@ function migrate(){
   }
 }
 function loadLocal(){
+  S=defaultState();
   try{
-    var l=localStorage.getItem(LS);
+    var l=localStorage.getItem(lsKey()),adopt=false;
+    if(!l&&localStorage.getItem(LS)){l=localStorage.getItem(LS);localStorage.removeItem(LS);adopt=true;} /* i dati di prima passano al primo profilo aperto */
     if(l){var o=JSON.parse(l);if(o&&o.initial){S=Object.assign(defaultState(),o);migrate();}}
+    if(adopt){saveLocal();setDirty(true);}else dirty=!!localStorage.getItem(lsKey()+':d');
   }catch(e){}
 }
-function boot(){
-  loadLocal();
-  var timeout=new Promise(function(res){setTimeout(function(){res(null);},6000);});
-  Promise.race([connect(),timeout]).then(function(c){
-    if(c&&c.doc){
-      remote=c.doc;
-      if(c.d&&c.d.json){
-        try{var o=JSON.parse(c.d.json);if(o&&o.initial){S=Object.assign(defaultState(),o);migrate();cloudOk=true;persist();}}catch(e){}
-      }else if(S.initialized){persist();}
-    }
-    render();
+function switchProfile(id){
+  if(id===P)return;
+  clearTimeout(saveTimer);
+  var go=function(){P=id;CFG.profile=id;storeCfg();tab='home';filterAcc='all';loadLocal();render();syncUI();};
+  if(P&&dirty&&ready())sync().then(go);else go();
+}
+function profBar(){
+  return '<div class="seg prof" style="grid-template-columns:1fr 1fr" role="group" aria-label="Profilo">'+PROFILES.map(function(p){
+    return '<button data-a="prof" data-v="'+p.id+'" aria-pressed="'+(P===p.id)+'">'+esc(p.name)+'</button>';
+  }).join('')+'</div>';
+}
+function chooseHTML(){
+  return '<div class="wel"><h1>Chi sei?</h1><p>Scegli il profilo. Potrai passare all’altro in qualsiasi momento.</p>'+
+    PROFILES.map(function(p){return '<button class="btn block" data-a="prof" data-v="'+p.id+'">'+esc(p.name)+'</button>';}).join('')+'</div>';
+}
+function syncHTML(){
+  var g=CFG.gh||{};
+  function row(l,k,v,t){return '<label>'+l+'<input class="field w" data-cfg="'+k+'" type="'+(t||'text')+'" value="'+esc(v)+'" autocomplete="off" autocapitalize="off" spellcheck="false"></label>';}
+  return '<h2>Sincronizzazione GitHub</h2><div class="card set">'+row('Utente GitHub','owner',g.owner)+row('Repository','repo',g.repo)+
+    row('Branch','branch',g.branch||'main')+row('Cartella','dir',g.dir==null?'data':g.dir)+row('Token','token',g.token,'password')+row('Chiave di cifratura','key',CFG.key,'password')+'</div>'+
+    '<div class="note">I dati vengono cifrati prima dell’invio a GitHub. Per usare Pocket su un altro telefono, configura qui GitHub una sola volta e poi crea un link di accesso: sull’altro telefono basterà aprire il link e inserire la password che scegli qui. La configurazione verrà salvata su quel dispositivo.</div>'+
+    '<div class="err" id="gerr"></div><button class="btn" data-a="savecfg">Salva e sincronizza</button>'+
+    '<h2>Accesso su un altro telefono</h2><div class="card set"><label>Password da condividere<input class="field w" id="sharepass" type="password" autocomplete="new-password" placeholder="Scegli una password (almeno 8 caratteri)"></label><button class="btn ghost" data-a="sharecfg">Crea link di accesso</button><textarea class="field" id="sharelink" readonly placeholder="Il link di accesso comparirà qui" aria-label="Link di accesso condiviso"></textarea><div class="note">Invia il link a chi deve usare Pocket e comunica la password separatamente. Chi possiede entrambi può configurare Pocket e accedere ai profili condivisi. Il link contiene la configurazione GitHub cifrata con questa password.</div></div>';
+}
+function shareDerive(password,salt,it){
+  return crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey']).then(function(k){
+    return crypto.subtle.deriveKey({name:'PBKDF2',salt:salt,iterations:it,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
   });
 }
+function shareConfig(){
+  var pass=$('#sharepass'),out=$('#sharelink'),msg=$('#gerr');
+  if(!ready()){msg.textContent='Prima salva una configurazione GitHub completa.';return;}
+  if(!pass||pass.value.length<8){msg.textContent='Scegli una password di almeno 8 caratteri.';return;}
+  var salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),it=310000;
+  var payload={gh:CFG.gh,key:CFG.key};
+  shareDerive(pass.value,salt,it).then(function(k){
+    return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},k,enc.encode(JSON.stringify(payload)));
+  }).then(function(ct){
+    var packet=JSON.stringify({v:1,it:it,salt:b64(salt),iv:b64(iv),ct:b64(ct)});
+    var token=b64(enc.encode(packet)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+    var url=location.href.split('#')[0]+'#pocket-share='+token;
+    out.value=url;msg.style.color='var(--pos)';msg.textContent='Link creato. Copialo e invialo; comunica la password separatamente.';
+    if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(url).catch(function(){});
+  }).catch(function(){msg.style.color='var(--neg)';msg.textContent='Non sono riuscito a creare il link. Riprova.';});
+}
+function processShareLink(){
+  var hash=location.hash||'',prefix='#pocket-share=';
+  if(hash.indexOf(prefix)!==0)return Promise.resolve();
+  var token=hash.slice(prefix.length),raw=token.replace(/-/g,'+').replace(/_/g,'/');
+  while(raw.length%4)raw+='=';
+  try{
+    var packet=JSON.parse(dec.decode(unb64(raw))),pass=prompt('Inserisci la password di accesso a Pocket');
+    if(pass===null)return Promise.resolve();
+    return shareDerive(pass,unb64(packet.salt),packet.it).then(function(k){
+      return crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(packet.iv)},k,unb64(packet.ct));
+    }).then(function(buf){
+      var cfg=JSON.parse(dec.decode(buf));
+      if(!cfg.gh||!cfg.gh.token||!cfg.gh.owner||!cfg.gh.repo||!cfg.key)throw new Error('Configurazione incompleta');
+      CFG={profile:null,gh:cfg.gh,key:cfg.key};P=null;storeCfg();
+      history.replaceState(null,'',location.pathname+location.search);
+      alert('Accesso configurato! Scegli il tuo profilo per iniziare.');
+    }).catch(function(){alert('Password errata o link non valido. Riapri il link e riprova.');});
+  }catch(e){alert('Link di accesso non valido.');return Promise.resolve();}
+}
+function boot(){
+  if(!P){render();return;}
+  loadLocal();
+  if(S.initialized||!ready())render();
+  sync().then(render);
+}
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&ready())syncUI();});
 
 /* ---------- icone ---------- */
 var ICON={
@@ -343,15 +496,16 @@ var ICON={
 
 /* ---------- schermate ---------- */
 function render(){
-  var app=$('#app');
-  if(!S.initialized){app.innerHTML=welcomeHTML();return;}
-  var h='<div class="top"><div class="brand">Conti in tasca<small>'+esc(new Date().toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long'}))+'</small></div><div class="status" id="status"></div></div>';
+  var app=$('#app'),old=document.getElementById('chrome');if(old)old.remove();
+  if(!P){app.innerHTML=chooseHTML();return;}
+  if(!S.initialized&&tab!=='settings'){app.innerHTML=profBar()+welcomeHTML();return;}
+  var h='<div class="top"><div class="brand">Conti in tasca<small>'+esc(new Date().toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long'}))+'</small></div><div class="status" id="status" data-a="sync"></div></div>'+profBar();
   if(tab==='home')h+=homeHTML();
   else if(tab==='moves')h+=movesHTML();
   else h+=settingsHTML();
   app.innerHTML=h;
   paintStatus();
-  var old=document.getElementById('chrome');if(old)old.remove();
+  if(!S.initialized){app.insertAdjacentHTML('beforeend','<button class="btn ghost block" data-a="tab" data-v="home">Indietro</button>');return;}
   var n=document.createElement('div');n.id='chrome';
   n.innerHTML='<button class="fab" data-a="new" aria-label="Nuovo movimento">'+ICON.plus+'Movimento</button>'+
     '<nav class="nav" aria-label="Sezioni"><div>'+
@@ -367,7 +521,7 @@ function welcomeHTML(){
   }).join('');
   return '<div class="wel"><h1>Quanti soldi hai adesso?</h1><p>Inserisci il saldo di partenza di ogni carta e di quello che hai messo da parte. Da qui in poi aggiungi solo i movimenti e i saldi si aggiornano da soli.</p>'+
     '<div class="card set">'+rows+'</div><div class="err" id="werr"></div>'+
-    '<button class="btn block" data-a="start">Inizia</button></div>';
+    '<button class="btn block" data-a="start">Inizia</button><button class="btn ghost block" data-a="tab" data-v="settings">Ho già dei dati su GitHub: collega</button></div>';
 }
 
 function homeHTML(){
@@ -458,6 +612,7 @@ function settingsHTML(){
     return '<span class="opt" style="--c:'+esc(c.c)+'"><i></i>'+esc(c.n)+'<button class="rm" data-a="rmcat" data-v="'+i+'" aria-label="Elimina '+esc(c.n)+'">'+ICON.x+'</button></span>';
   }).join('')+'</div><div class="inline" style="padding-bottom:14px"><input class="field" id="newcat" placeholder="Nuova categoria" maxlength="24"><button class="btn" data-a="addcat">Aggiungi</button></div></div>';
   h+='<div class="note">Eliminare una categoria non tocca i movimenti già registrati.</div>';
+  h+=syncHTML();
   h+='<h2>Copia di sicurezza</h2><div class="card" style="padding:0 16px"><div class="stack"><textarea class="field" id="bk" readonly aria-label="Dati esportati">'+esc(JSON.stringify(S))+'</textarea>'+
     '<button class="btn ghost" data-a="copybk">Copia i dati</button>'+
     '<textarea class="field" id="imp" placeholder="Incolla qui una copia per ripristinarla" aria-label="Dati da importare"></textarea>'+
@@ -531,7 +686,7 @@ function updatePreview(){
 }
 function saveDraft(){
   var t=draftTx();if(!t||btnDisabled())return;
-  var i=-1;S.tx.forEach(function(x,k){if(x.id===t.id)i=k;});
+  t.u=Date.now();var i=-1;S.tx.forEach(function(x,k){if(x.id===t.id)i=k;});
   if(i>-1)S.tx[i]=t;else S.tx.push(t);
   persist();closeSheet();render();
 }
@@ -548,6 +703,17 @@ document.addEventListener('click',function(e){
   else if(a==='mprev'){if(viewMonth!=='all'){viewMonth=shiftMonth(viewMonth,-1);render();}}
   else if(a==='mnext'){if(viewMonth!=='all'){viewMonth=shiftMonth(viewMonth,1);render();}}
   else if(a==='mall'){viewMonth=viewMonth==='all'?today().slice(0,7):'all';render();}
+  else if(a==='prof')switchProfile(v);
+  else if(a==='sync'){syncUI();}
+  else if(a==='sharecfg'){shareConfig();}
+  else if(a==='savecfg'){
+    var g2={};
+    document.querySelectorAll('[data-cfg]').forEach(function(i){var k=i.getAttribute('data-cfg');if(k==='key')CFG.key=i.value;else g2[k]=i.value.trim();});
+    CFG.gh=g2;storeCfg();var ge=$('#gerr');
+    if(!ready()){ge.style.color='var(--neg)';ge.textContent=(window.crypto&&crypto.subtle)?'Compila utente, repository, token e chiave.':'La cifratura richiede una pagina https.';return;}
+    ge.style.color='var(--pos)';ge.textContent='Sincronizzo…';
+    syncUI().then(function(){var e2=$('#gerr');if(e2){e2.style.color=st==='ok'?'var(--pos)':'var(--neg)';e2.textContent=st==='ok'?'Collegato e sincronizzato.':errMsg;}});
+  }
   else if(a==='new')openSheet(null);
   else if(a==='edit'){var tx=S.tx.filter(function(x){return x.id===v;})[0];if(tx)openSheet(tx);}
   else if(a==='close')closeSheet();
@@ -562,7 +728,7 @@ document.addEventListener('click',function(e){
   else if(a==='save')saveDraft();
   else if(a==='del'){
     if(!confirmDel){confirmDel=true;paintSheet();return;}
-    S.tx=S.tx.filter(function(x){return x.id!==draft.id;});persist();closeSheet();render();
+    S.del[draft.id]=Date.now();S.tx=S.tx.filter(function(x){return x.id!==draft.id;});persist();closeSheet();render();
   }
   else if(a==='start'){
     var ini={},bad=false;
@@ -588,12 +754,12 @@ document.addEventListener('click',function(e){
     try{
       var o=JSON.parse($('#imp').value);
       if(!o||!o.initial||!Array.isArray(o.tx))throw 0;
-      S=Object.assign(defaultState(),o);migrate();S.initialized=true;persist();render();
+      S=Object.assign(defaultState(),o);migrate();S.initialized=true;S.epoch=Date.now();persist();render();
     }catch(x){er.textContent='Non riesco a leggere questa copia. Incolla il testo completo.';}
   }
   else if(a==='reset'){
     if(!confirmReset){confirmReset=true;render();return;}
-    confirmReset=false;S=defaultState();tab='home';persist();render();
+    confirmReset=false;S=defaultState();S.epoch=Date.now();tab='home';persist();render();
   }
 });
 document.addEventListener('keydown',function(e){
@@ -616,7 +782,7 @@ function addCat(name){
   S.cats.push({n:name,c:COLORS[S.cats.length%COLORS.length]});persist();return name;
 }
 
-boot();
+processShareLink().then(boot);
 })();
 </script>
 </body>
