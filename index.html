@@ -580,15 +580,27 @@ window.addEventListener('wheel',function(e){if(e.ctrlKey)e.preventDefault();},{p
 if('scrollRestoration' in history)history.scrollRestoration='manual';
 /* iOS web app: a volte l'altezza di layout è più corta dello schermo; sposto gli elementi fissi di quella differenza */
 function fixViewport(){
-  var vv=window.visualViewport,h=Math.max(window.innerHeight||0,vv?vv.height:0),sh=screen.height||0,d=0;
+  var sh=window.screen.height||0;
+  var h=window.innerHeight||0;
+  var d=0;
   var sa=(navigator.standalone===true)||(window.matchMedia&&matchMedia('(display-mode: standalone)').matches);
-  if(sa&&window.innerHeight>window.innerWidth){d=Math.round(sh-h);if(d<0||d>120)d=0;}
+
+  if(sa&&window.innerHeight>window.innerWidth){
+    d=Math.round(sh-h);
+    if(d<0||d>120)d=0;
+  }
+
   document.documentElement.style.setProperty('--vgap',d+'px');
+
   var dbg=document.getElementById('vpdbg');
   if(dbg)dbg.textContent='Diagnostica: innerHeight '+window.innerHeight+' · screen '+sh+' · correzione '+d+'px · '+(sa?'web app':'browser');
 }
+
 fixViewport();
 window.addEventListener('resize',fixViewport);
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize',fixViewport);
+}
 window.addEventListener('orientationchange',function(){setTimeout(fixViewport,300);});
 window.addEventListener('pageshow',function(){fixViewport();setTimeout(fixViewport,300);});
 window.addEventListener('pageshow',function(){toTop();});
