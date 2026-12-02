@@ -596,13 +596,17 @@ function fixViewport(){
   if(dbg)dbg.textContent='Diagnostica: innerHeight '+window.innerHeight+' · screen '+sh+' · correzione '+d+'px · '+(sa?'web app':'browser');
 }
 
+/* Calcolo la correzione una volta a schermata stabile: iOS può emettere
+   resize transitori durante il cambio tab e spostare la barra in modo errato. */
 fixViewport();
-window.addEventListener('resize',fixViewport);
-if(window.visualViewport){
-  window.visualViewport.addEventListener('resize',fixViewport);
-}
-window.addEventListener('orientationchange',function(){setTimeout(fixViewport,300);});
-window.addEventListener('pageshow',function(){fixViewport();setTimeout(fixViewport,300);});
+window.addEventListener('orientationchange',function(){
+  setTimeout(fixViewport,300);
+  setTimeout(fixViewport,700);
+});
+window.addEventListener('pageshow',function(){
+  fixViewport();
+  setTimeout(fixViewport,300);
+});
 window.addEventListener('pageshow',function(){toTop();});
 function boot(){
   toTop();
@@ -639,7 +643,7 @@ function render(){
   else if(tab==='moves')h+=movesHTML();
   else h+=settingsHTML();
   app.innerHTML=h;
-  paintStatus();fixViewport();
+  paintStatus();
   if(!S.initialized){app.insertAdjacentHTML('beforeend','<button class="btn ghost block" data-a="tab" data-v="home">Indietro</button>');return;}
   var n=document.createElement('div');n.id='chrome';
   n.innerHTML='<button class="fab" data-a="new" aria-label="Nuovo movimento">'+ICON.plus+'Movimento</button>'+
