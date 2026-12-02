@@ -46,7 +46,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 input,textarea{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--revolut);outline-offset:2px}
 .num{font-variant-numeric:tabular-nums}
-#app{max-width:520px;margin:0 auto;padding:18px 16px 170px;min-height:100%}
+#app{max-width:520px;margin:0 auto;padding:calc(18px + env(safe-area-inset-top, 0px) + var(--pocket-top-extra, 0px)) 16px 170px;min-height:100%}
 .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
 .brand{font-family:var(--font-display);font-weight:700;font-size:20px;letter-spacing:-.02em}
 .brand small{display:block;font-family:var(--font-body);font-weight:500;font-size:13px;color:var(--muted);letter-spacing:0;text-transform:capitalize}
@@ -178,6 +178,7 @@ h2 a{font-family:var(--font-body);font-size:13px;font-weight:500;color:var(--mut
 .catl .rm:hover{background:var(--line)}
 textarea.field{min-height:84px;resize:vertical;font-size:12px;font-family:ui-monospace,monospace}
 .stack{display:grid;gap:10px;padding:14px 0}
+.topspace-control{display:grid;gap:12px;padding:16px}.topspace-control label{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:14px}.topspace-control input[type=range]{width:100%;accent-color:var(--revolut)}.topspace-control small{color:var(--muted);font-size:12px;line-height:1.45}
 
 
 .share-link-box{display:grid;gap:10px;margin-top:12px;padding:12px;background:var(--surface2);border:1px solid var(--line);border-radius:16px}
@@ -295,6 +296,14 @@ function monthTotals(){
 /* ---------- profili, cifratura e sincronizzazione GitHub ---------- */
 var PROFILES=[{id:'eleonora',name:'Eleonora'},{id:'ruben',name:'Ruben'}];
 var CFG=loadCfg(), P=CFG.profile;
+var pocketTopExtra=loadTopExtra();
+applyTopExtra();
+function loadTopExtra(){
+  try{var n=parseInt(localStorage.getItem('pocket-top-extra-v1'),10);return Number.isFinite(n)?Math.max(0,Math.min(48,n)):0;}catch(e){return 0;}
+}
+function applyTopExtra(){
+  document.documentElement.style.setProperty('--pocket-top-extra',pocketTopExtra+'px');
+}
 var st='off', errMsg='', rev=0, dirty=false, syncP=Promise.resolve();
 var enc=new TextEncoder(), dec=new TextDecoder();
 
@@ -530,7 +539,10 @@ function activateShare(){
     });
   }catch(e){if(err)err.textContent='Link di accesso non valido. Riapri il link ricevuto.';}
 }
+if('scrollRestoration' in history)history.scrollRestoration='manual';
+window.addEventListener('pageshow',function(){window.scrollTo(0,0);});
 function boot(){
+  window.scrollTo(0,0);
   if(!P){render();return;}
   loadLocal();
   if(S.initialized||!ready())render();
@@ -676,6 +688,7 @@ function settingsHTML(){
     '<textarea class="field" id="imp" placeholder="Incolla qui una copia per ripristinarla" aria-label="Dati da importare"></textarea>'+
     '<button class="btn ghost" data-a="import">Ripristina da copia</button><div class="err" id="ierr"></div></div></div>';
   h+='<h2>Ricomincia</h2><button class="btn danger" data-a="reset">'+(confirmReset?'Tocca ancora per cancellare tutto':'Cancella tutti i dati')+'</button>';
+  h+='<h2>Spazio superiore</h2><div class="card topspace-control"><label for="pocket-top-extra"><span>Altezza libera in alto</span><b id="pocket-top-extra-value">'+pocketTopExtra+' px</b></label><input id="pocket-top-extra" type="range" min="0" max="48" step="1" value="'+pocketTopExtra+'" data-in="topspace" aria-label="Regola lo spazio superiore"><small>Regola quanto spazio lasciare sopra il titolo Pocket quando usi l’app dalla schermata Home. La barra di stato dell’iPhone viene già considerata automaticamente.</small></div>';
   return h;
 }
 
@@ -835,7 +848,15 @@ document.addEventListener('keydown',function(e){
   if((e.key==='Enter'||e.key===' ')&&e.target.getAttribute&&e.target.getAttribute('role')==='button'){e.preventDefault();e.target.click();}
 });
 document.addEventListener('input',function(e){
-  var k=e.target.getAttribute('data-in');if(!k||!draft)return;
+  var k=e.target.getAttribute('data-in');
+  if(k==='topspace'){
+    pocketTopExtra=Math.max(0,Math.min(48,parseInt(e.target.value,10)||0));
+    applyTopExtra();
+    var value=$('#pocket-top-extra-value');if(value)value.textContent=pocketTopExtra+' px';
+    try{localStorage.setItem('pocket-top-extra-v1',String(pocketTopExtra));}catch(x){}
+    return;
+  }
+  if(!k||!draft)return;
   if(k==='amount')draft.amount=e.target.value;
   else if(k==='date')draft.date=e.target.value;
   else if(k==='note')draft.note=e.target.value;
