@@ -270,6 +270,7 @@ select.field{-webkit-appearance:none;appearance:none}
 .mv{width:34px;height:34px;border-radius:11px;background:var(--surface2);display:grid;place-items:center;flex:none}
 .mv:disabled{opacity:.3;cursor:default}
 .mv svg{width:16px;height:16px}
+.mv.del{color:var(--neg)}
 .sw{position:relative;width:46px;height:28px;border-radius:99px;background:var(--line);flex:none;transition:background .15s;margin-left:4px}
 .sw::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
 .sw[aria-checked="true"]{background:var(--pos)}
@@ -668,6 +669,7 @@ var ICON={
   cog:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>',
   trend:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20h18"/><path d="M4 15l5-5 4 3 7-8"/><path d="M15 5h5v5"/></svg>',
   chev:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>',
+  trash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 12.5h9l1-12.5"/></svg>',
   plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   in:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v14M6 12l6 6 6-6"/></svg>',
   out:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V6M6 12l6-6 6 6"/></svg>',
@@ -794,12 +796,13 @@ function accsHTML(){
     return '<div class="arow'+(on?'':' off')+'"><span class="nm"><span class="chip-i" style="--c:'+a.c+'">'+esc(a.short)+'</span><span class="t">'+esc(a.name)+'</span></span>'+
       '<button class="mv" data-a="accup" data-v="'+i+'" aria-label="Sposta su '+esc(a.name)+'"'+(i===0?' disabled':'')+'>'+ICON.up+'</button>'+
       '<button class="mv" data-a="accdown" data-v="'+i+'" aria-label="Sposta giù '+esc(a.name)+'"'+(i===n-1?' disabled':'')+'>'+ICON.down+'</button>'+
+      '<button class="mv del" data-a="rmacc" data-v="'+i+'" aria-label="Elimina '+esc(a.name)+'">'+ICON.trash+'</button>'+
       '<button class="sw" role="switch" aria-checked="'+on+'" data-a="toggleacc" data-v="'+i+'" aria-label="'+(on?'Disattiva ':'Attiva ')+esc(a.name)+'"></button></div>';
   }).join('');
   var sel=newAccColor<0?S.accs.length%COLORS.length:newAccColor;
   var sw=COLORS.map(function(c,i){return '<button class="swatch" style="--c:'+c+'" data-a="accolor" data-v="'+i+'" aria-pressed="'+(i===sel)+'" aria-label="Colore '+(i+1)+'"></button>';}).join('');
   return '<h2 style="margin-top:6px">Conti</h2><div class="card" style="padding:0 16px"><div>'+rows+'</div></div>'+
-    '<div class="note">Usa le frecce per cambiare l’ordine. Un conto disattivato sparisce da Home, filtri e nuovi movimenti, e non conta nel totale; i suoi movimenti restano salvati e puoi riattivarlo quando vuoi.</div>'+
+    '<div class="note">Usa le frecce per cambiare l’ordine. Un conto disattivato sparisce da Home, filtri e nuovi movimenti, e non conta nel totale; i suoi movimenti restano salvati e puoi riattivarlo quando vuoi. Con il cestino invece elimini il conto e tutti i suoi movimenti.</div>'+
     '<div class="card" style="padding:14px 16px 16px"><div class="lab" style="margin-top:0">Nuovo conto</div>'+
     '<div class="inline" style="margin-top:0"><input class="field" id="newacc" placeholder="Nome del conto" maxlength="20" autocomplete="off"><select class="field" id="newacctype" style="flex:none;width:auto"><option>Conto</option><option>Carta</option><option>Contanti</option><option>Risparmi</option></select></div>'+
     '<div class="swatches" role="group" aria-label="Colore">'+sw+'</div><div class="err" id="aerr"></div>'+
@@ -1021,6 +1024,15 @@ function removeTx(id){
   };
   document.body.appendChild(t);toastT=setTimeout(function(){t.remove();},5000);
 }
+function removeAcc(id){
+  var now=Date.now();
+  S.tx.forEach(function(t){if(t.acc===id||t.from===id||t.to===id)S.del[t.id]=now;});
+  S.tx=S.tx.filter(function(t){return !(t.acc===id||t.from===id||t.to===id);});
+  S.accs=S.accs.filter(function(a){return a.id!==id;});
+  delete S.initial[id];
+  if(filterAcc===id)filterAcc='all';
+  refreshAccs();persist();render();
+}
 /* tieni premuto un movimento per eliminarlo */
 var lp=null,lpFired=false;
 function lpCancel(){if(lp){clearTimeout(lp.timer);if(lp.el)lp.el.classList.remove('pressing');lp=null;}}
@@ -1165,6 +1177,17 @@ document.addEventListener('click',function(e){
   else if(a==='resetgo'){
     closeSheet();S=defaultState();refreshAccs();S.epoch=Date.now();tab='home';filterAcc='all';persist();render();toTop();
   }
+  else if(a==='rmacc'){
+    var ra=S.accs[+v];if(!ra)return;
+    if(ra.on!==false&&ACCS.length<=1){var ae2=$('#aerr');if(ae2)ae2.textContent='Deve restare almeno un conto attivo.';return;}
+    var cnt=S.tx.filter(function(t){return t.acc===ra.id||t.from===ra.id||t.to===ra.id;}).length;
+    haptic(10);
+    if(!cnt){removeAcc(ra.id);return;}
+    $('#layer').innerHTML='<div class="scrim center" data-a="scrim"><div class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="dlg-t"><b id="dlg-t">Eliminare «'+esc(ra.name)+'»?</b>'+
+      '<p>Verranno eliminati anche '+(cnt===1?'il suo unico movimento':'tutti i suoi '+cnt+' movimenti')+', compresi gli spostamenti da e verso altri conti. Se la sincronizzazione è attiva, vale anche per gli altri dispositivi. Non si può annullare.</p>'+
+      '<div class="acts"><button class="btn ghost" data-a="close">Annulla</button><button class="btn solid" data-a="rmaccgo" data-v="'+esc(ra.id)+'">Sì, elimina</button></div></div></div>';
+  }
+  else if(a==='rmaccgo'){haptic([25,45,25]);closeSheet();removeAcc(v);}
   else if(a==='accup'||a==='accdown'){
     var i=+v,j=a==='accup'?i-1:i+1;
     if(j<0||j>=S.accs.length)return;
