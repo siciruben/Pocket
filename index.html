@@ -1182,9 +1182,8 @@ document.addEventListener('click',function(e){
     if(ra.on!==false&&ACCS.length<=1){var ae2=$('#aerr');if(ae2)ae2.textContent='Deve restare almeno un conto attivo.';return;}
     var cnt=S.tx.filter(function(t){return t.acc===ra.id||t.from===ra.id||t.to===ra.id;}).length;
     haptic(10);
-    if(!cnt){removeAcc(ra.id);return;}
     $('#layer').innerHTML='<div class="scrim center" data-a="scrim"><div class="dlg" role="alertdialog" aria-modal="true" aria-labelledby="dlg-t"><b id="dlg-t">Eliminare «'+esc(ra.name)+'»?</b>'+
-      '<p>Verranno eliminati anche '+(cnt===1?'il suo unico movimento':'tutti i suoi '+cnt+' movimenti')+', compresi gli spostamenti da e verso altri conti. Se la sincronizzazione è attiva, vale anche per gli altri dispositivi. Non si può annullare.</p>'+
+      '<p>'+(cnt?'Verranno eliminati anche '+(cnt===1?'il suo unico movimento':'tutti i suoi '+cnt+' movimenti')+', compresi gli spostamenti da e verso altri conti.':'Questo conto non ha movimenti.')+' Se la sincronizzazione è attiva, vale anche per gli altri dispositivi. Non si può annullare.</p>'+
       '<div class="acts"><button class="btn ghost" data-a="close">Annulla</button><button class="btn solid" data-a="rmaccgo" data-v="'+esc(ra.id)+'">Sì, elimina</button></div></div></div>';
   }
   else if(a==='rmaccgo'){haptic([25,45,25]);closeSheet();removeAcc(v);}
